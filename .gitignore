@@ -18,3 +18,7 @@ server/uploads/*
 !server/uploads/.gitkeep
 server/backups/*
 !server/backups/.gitkeep
+
+.vercel
+.netlify
+.env*

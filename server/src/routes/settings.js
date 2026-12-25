@@ -1,18 +1,13 @@
 import { Router } from 'express';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
 import Setting from '../models/Setting.js';
 import AuditLog from '../models/AuditLog.js';
+import Backup from '../models/Backup.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { logAction } from '../middleware/audit.js';
 import { upload } from '../middleware/upload.js';
 
 const router = Router();
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKUP_DIR = path.join(__dirname, '..', '..', 'backups');
-if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
 router.use(authenticate);
 
@@ -52,15 +47,18 @@ router.get('/audit', authorize('settings'), async (req, res, next) => {
 /* ---------------- database backup ---------------- */
 async function createBackup() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const file = path.join(BACKUP_DIR, `backup-${stamp}.json`);
+  const name = `backup-${stamp}.json`;
   const collections = mongoose.connection.collections;
   const payload = { createdAt: new Date().toISOString(), collections: {} };
 
-  for (const name of Object.keys(collections)) {
-    payload.collections[name] = await collections[name].find({}).toArray();
+  for (const cname of Object.keys(collections)) {
+    if (cname === 'backups') continue;
+    payload.collections[cname] = await collections[cname].find({}).toArray();
   }
-  fs.writeFileSync(file, JSON.stringify(payload));
-  return { file, name: path.basename(file), size: fs.statSync(file).size, createdAt: payload.createdAt };
+  const json = JSON.stringify(payload);
+  const size = Buffer.byteLength(json, 'utf8');
+  const doc = await Backup.create({ name, size, data: json, createdAt: new Date(payload.createdAt) });
+  return { name, size, createdAt: doc.createdAt };
 }
 
 router.post('/backup', authorize('settings'), async (req, res, next) => {
@@ -73,31 +71,33 @@ router.post('/backup', authorize('settings'), async (req, res, next) => {
   }
 });
 
-router.get('/backups', authorize('settings'), (req, res) => {
-  const files = fs.readdirSync(BACKUP_DIR)
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => {
-      const stat = fs.statSync(path.join(BACKUP_DIR, f));
-      return { name: f, size: stat.size, createdAt: stat.mtime };
-    })
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  res.json({ success: true, data: files });
+router.get('/backups', authorize('settings'), async (req, res, next) => {
+  try {
+    const files = await Backup.find().select('name size createdAt').sort({ createdAt: -1 }).lean();
+    res.json({ success: true, data: files });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get('/backups/:name', authorize('settings'), (req, res) => {
-  const safe = path.basename(req.params.name);
-  const full = path.join(BACKUP_DIR, safe);
-  if (!safe.endsWith('.json') || !fs.existsSync(full)) {
-    return res.status(404).json({ success: false, message: 'Backup not found' });
+router.get('/backups/:name', authorize('settings'), async (req, res, next) => {
+  try {
+    const safe = req.params.name.split(/[\\/]/).pop();
+    if (!safe.endsWith('.json')) return res.status(404).json({ success: false, message: 'Backup not found' });
+    const doc = await Backup.findOne({ name: safe });
+    if (!doc) return res.status(404).json({ success: false, message: 'Backup not found' });
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+    res.send(doc.data);
+  } catch (err) {
+    next(err);
   }
-  res.download(full, safe);
 });
 
 router.post('/restore', authorize('settings'), upload.single('file'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, message: 'Backup file is required' });
-    const raw = fs.readFileSync(req.file.path, 'utf8');
-    const payload = JSON.parse(raw);
+    const payload = JSON.parse(req.file.buffer.toString('utf8'));
     if (!payload.collections) throw new Error('Invalid backup file format');
 
     const keepUsers = req.body.keepUsers !== 'false';
@@ -114,7 +114,6 @@ router.post('/restore', authorize('settings'), upload.single('file'), async (req
       await mongoose.connection.collections[name].insertMany(mapped, { ordered: false });
       results[name] = docs.length;
     }
-    fs.unlinkSync(req.file.path);
     await logAction(req, 'restore', 'database', '', `Restored backup: ${Object.entries(results).map(([k, v]) => `${k}=${v}`).join(', ')}`);
     res.json({ success: true, message: 'Database restored from backup', data: results });
   } catch (err) {

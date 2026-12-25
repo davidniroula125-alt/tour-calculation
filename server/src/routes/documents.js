@@ -1,11 +1,10 @@
 import { Router } from 'express';
-import path from 'path';
-import fs from 'fs';
 import Document, { DOCUMENT_TYPES } from '../models/Document.js';
+import Upload from '../models/Upload.js';
 import Income from '../models/Income.js';
 import Expense from '../models/Expense.js';
 import { authenticate, authorize } from '../middleware/auth.js';
-import { upload, resolveUpload, UPLOAD_DIR } from '../middleware/upload.js';
+import { upload, generateName } from '../middleware/upload.js';
 import { logAction } from '../middleware/audit.js';
 import jwt from 'jsonwebtoken';
 
@@ -27,10 +26,19 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res, nex
     const links = {};
     for (const f of linkFields) if (req.body[f]) links[f] = req.body[f];
 
-    const doc = await Document.create({
-      fileName: req.file.filename,
+    const name = generateName(req.file.originalname);
+    await Upload.create({
+      name,
       originalName: req.file.originalname,
-      path: `/uploads/${req.file.filename}`,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+      data: req.file.buffer,
+    });
+
+    const doc = await Document.create({
+      fileName: name,
+      originalName: req.file.originalname,
+      path: `/uploads/${name}`,
       mimeType: req.file.mimetype,
       size: req.file.size,
       type: req.body.type || 'other',
@@ -39,8 +47,8 @@ router.post('/upload', authenticate, upload.single('file'), async (req, res, nex
     });
 
     // attach receipt/bill path on the linked financial record
-    if (links.income) await Income.findByIdAndUpdate(links.income, { receiptPath: `/uploads/${req.file.filename}` });
-    if (links.expense) await Expense.findByIdAndUpdate(links.expense, { billPath: `/uploads/${req.file.filename}` });
+    if (links.income) await Income.findByIdAndUpdate(links.income, { receiptPath: `/uploads/${name}` });
+    if (links.expense) await Expense.findByIdAndUpdate(links.expense, { billPath: `/uploads/${name}` });
 
     await logAction(req, 'upload', 'document', doc._id, `Uploaded ${doc.originalName}`);
     res.status(201).json({ success: true, data: doc });
@@ -92,12 +100,12 @@ router.get('/:id/file', async (req, res, next) => {
     const doc = await Document.findById(req.params.id);
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found' });
 
-    const full = resolveUpload(doc.fileName);
-    if (!full) return res.status(404).json({ success: false, message: 'File is missing from storage' });
+    const file = await Upload.findOne({ name: doc.fileName });
+    if (!file) return res.status(404).json({ success: false, message: 'File is missing from storage' });
 
-    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.originalName)}"`);
-    fs.createReadStream(full).pipe(res);
+    res.send(file.data);
   } catch (err) {
     next(err);
   }
@@ -108,8 +116,7 @@ router.delete('/:id', authenticate, async (req, res, next) => {
     const doc = await Document.findById(req.params.id);
     if (!doc) return res.status(404).json({ success: false, message: 'Document not found' });
 
-    const full = resolveUpload(doc.fileName);
-    if (full) fs.unlinkSync(full);
+    await Upload.deleteOne({ name: doc.fileName });
 
     if (doc.income) await Income.findByIdAndUpdate(doc.income, { receiptPath: '' });
     if (doc.expense) await Expense.findByIdAndUpdate(doc.expense, { billPath: '' });
@@ -122,5 +129,4 @@ router.delete('/:id', authenticate, async (req, res, next) => {
   }
 });
 
-export { UPLOAD_DIR };
 export default router;
