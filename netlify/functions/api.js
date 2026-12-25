@@ -29,6 +29,7 @@ export const handler = async (event, context) => {
   if (!p.startsWith('/api') && !p.startsWith('/uploads')) p = `/api${p}`;
   event.path = p;
 
-  await connectDB();
+  // health check must not depend on the database
+  if (p !== '/api/health') await connectDB();
   return serverlessHandler(event, context);
 };

@@ -10,7 +10,10 @@ export async function connectDB() {
     global._mongooseConn = null;
   }
 
-  global._mongooseConn = mongoose.connect(uri);
+  global._mongooseConn = mongoose.connect(uri, {
+    serverSelectionTimeoutMS: 5000,
+    connectTimeoutMS: 5000,
+  });
   try {
     await global._mongooseConn;
     console.log(`[db] Connected to ${mongoose.connection.name}`);

@@ -22,3 +22,5 @@ server/backups/*
 .vercel
 .netlify
 .env*
+netlify/functions/*.zip
+netlify/functions/manifest.json
