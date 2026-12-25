@@ -1,4 +1,5 @@
 [build]
+  installCommand = "npm install && npm --prefix server install && npm --prefix client install"
   command = "npm --prefix client run build"
   publish = "client/dist"
   functions = "netlify/functions"
