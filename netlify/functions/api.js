@@ -30,6 +30,17 @@ export const handler = async (event, context) => {
   event.path = p;
 
   // health check must not depend on the database
-  if (p !== '/api/health') await connectDB();
+  if (p !== '/api/health') {
+    try {
+      await connectDB();
+    } catch (err) {
+      console.error('[db]', err.message);
+      return {
+        statusCode: 503,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ success: false, message: 'Database unavailable. Please try again later.' }),
+      };
+    }
+  }
   return serverlessHandler(event, context);
 };
