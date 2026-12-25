@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: adventure-hunt-api
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: node src/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CLIENT_ORIGIN
+        value: https://adventure-hunt-client.onrender.com
+
+  - type: static
+    name: adventure-hunt-client
+    runtime: static
+    plan: free
+    buildCommand: npm install --prefix client && npm run build --prefix client
+    staticPublishPath: client/dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://adventure-hunt-api.onrender.com
